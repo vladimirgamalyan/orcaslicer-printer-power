@@ -1,0 +1,20 @@
+# printer-plug-off: cut the printer's power a few seconds after its system powers off
+# (not on reboot). The service does nothing when started; when it is stopped, that is when
+# the system shuts down, it runs printer-plug-off. After= the network services makes systemd
+# stop it before them, while the network is still up.
+# Settings: /etc/default/printer-plug-off. Installed by install.sh.
+# https://github.com/vladimirgamalyan/orcaslicer-printer-power
+[Unit]
+Description=Printer plug: cut power after the system powers off
+Wants=network-online.target
+After=network-online.target network.target NetworkManager.service systemd-networkd.service dhcpcd.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/true
+ExecStop=/usr/local/sbin/printer-plug-off
+TimeoutStopSec=15
+
+[Install]
+WantedBy=multi-user.target

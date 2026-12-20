@@ -1,0 +1,239 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Vladimir Gamalyan
+# https://github.com/vladimirgamalyan/orcaslicer-printer-power
+"""printer-plug-off: cut the printer's power a few seconds after its system shuts down.
+
+Run by printer-plug-off.service (ExecStop) while the system shuts down and the network is
+still up. Acts only on power-off (poweroff, halt), never on reboot. It arms the timer of the
+printer's Shelly Gen2+ plug: Switch.Set on=true toggle_after=DELAY_S, so the plug switches
+itself off DELAY_S seconds later, when the system is already down.
+
+The plug is left alone if:
+* it does not answer (there is no plug, or it is somewhere else);
+* it is off: then the printer is not powered through it (plugged into the wall);
+* its power draw is outside MIN_W..MAX_W: something else is in it. The default range is
+  wide (2..4000 W: above what a Shelly plug can carry), so it only skips an empty plug;
+  narrow it to your printer's draw to protect anything else you might plug in;
+* power is already lost: some printers (e.g. Elegoo Neptune 4 with its power_monitor
+  script) shut down on a supercapacitor after a power cut, and that must not be delayed.
+Then the system just shuts down and the power stays on.
+
+When the timer is set, it also leaves ARMED_FLAG (/run/printer-plug-off.armed). The
+system-shutdown hook printer-plug-off-halt sees it and halts the system instead of powering
+the board off: at the very end of the shutdown, when the disks are already unmounted or
+read-only, so the shutdown is just as clean. The halted board stays powered until the plug
+cuts power. Why: on printers with a power-loss supercapacitor (Elegoo Neptune 4) a board
+that was powered off draws next to nothing, keeps the capacitor charged for minutes after
+the cut and does not boot when power returns until it has drained. A halted board keeps
+drawing, as a running one does when the printer is switched off by hand.
+
+    printer-plug-off                 how the service runs it at shutdown
+    printer-plug-off --check         say what it would do now, change nothing
+    printer-plug-off --config PATH   settings from another file
+
+Settings: /etc/default/printer-plug-off (install.sh writes it), lines KEY=VALUE:
+
+    PLUG_URL=http://192.168.1.50   the plug (required)
+    DELAY_S=30                     seconds from arming to power-off
+    MIN_W=2                        the plug's draw that looks like the printer, W
+    MAX_W=4000                     (--check shows the draw now)
+    LOG=/home/pi/printer_data/logs/printer_plug_off.log   empty: systemd journal only
+
+Python 3.7+, standard library only.
+"""
+
+from __future__ import annotations
+
+import datetime
+import json
+import subprocess
+import sys
+import time
+import urllib.parse
+import urllib.request
+
+CONFIG = "/etc/default/printer-plug-off"
+DEFAULTS = {"PLUG_URL": "", "DELAY_S": 30, "MIN_W": 2, "MAX_W": 4000, "LOG": ""}
+SWITCH_ID = 0
+TRIES = 2
+TIMEOUT_S = 1.0
+LOG_KEEP = 200  # lines kept in the log file
+POWER_LOSS_MARK = "Power loss verified"  # what power_monitor writes before poweroff
+ARMED_FLAG = "/run/printer-plug-off.armed"  # the timer is set: printer-plug-off-halt halts
+
+_opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+def parse_config(text: str) -> dict:
+    """Settings from KEY=VALUE lines over DEFAULTS. Bad numbers fall back to defaults."""
+    raw = {}
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = (part.strip() for part in line.split("=", 1))
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+            value = value[1:-1]
+        raw[key] = value
+    config = dict(DEFAULTS)
+    for key, default in DEFAULTS.items():
+        if key not in raw:
+            continue
+        if isinstance(default, str):
+            config[key] = raw[key]
+            continue
+        try:
+            number = float(raw[key])
+        except ValueError:
+            continue
+        if number >= 0:
+            config[key] = int(number) if number.is_integer() else number
+    if config["MIN_W"] > config["MAX_W"]:  # range turned inside out: use the default one
+        config["MIN_W"], config["MAX_W"] = DEFAULTS["MIN_W"], DEFAULTS["MAX_W"]
+    url = config["PLUG_URL"].strip().rstrip("/")
+    if url and "://" not in url:
+        url = "http://" + url
+    config["PLUG_URL"] = url
+    return config
+
+
+def load_config(path: str) -> dict:
+    try:
+        with open(path, encoding="utf-8") as f:
+            return parse_config(f.read())
+    except OSError:
+        return dict(DEFAULTS)
+
+
+def rpc(config: dict, method: str, **params) -> dict:
+    query = urllib.parse.urlencode({"id": SWITCH_ID, **params})
+    url = "{}/rpc/{}?{}".format(config["PLUG_URL"], method, query)
+    with _opener.open(url, timeout=TIMEOUT_S) as response:
+        data = json.loads(response.read().decode("utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError("unexpected answer from the plug")
+    return data
+
+
+def decide(status: dict, min_w: float = DEFAULTS["MIN_W"],
+           max_w: float = DEFAULTS["MAX_W"]) -> tuple[bool, str]:
+    """Whether to arm the timer, and why, from the Switch.GetStatus answer."""
+    output, watts = status.get("output"), status.get("apower")
+    if output is not True:
+        return False, "the plug is off: the printer is not powered through it"
+    if isinstance(watts, bool) or not isinstance(watts, (int, float)):
+        return False, "the plug does not report its power"
+    if not min_w <= watts <= max_w:
+        return False, "the plug draws {:g} W, the printer {:g}-{:g} W: something else is " \
+                      "in it".format(watts, min_w, max_w)
+    return True, "the plug is on, {:g} W (the printer: {:g}-{:g} W)".format(watts, min_w, max_w)
+
+
+def shutdown_kind(jobs: str) -> str | None:
+    """poweroff, halt, reboot, kexec or None from `systemctl list-jobs --no-legend`."""
+    for line in jobs.splitlines():
+        parts = line.split()  # JOB UNIT TYPE STATE
+        if len(parts) >= 3 and parts[2] == "start" and parts[1] in (
+                "poweroff.target", "halt.target", "reboot.target", "kexec.target"):
+            return parts[1][:-len(".target")]
+    return None
+
+
+def run(*command: str) -> str:
+    try:
+        return subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                              universal_newlines=True, timeout=3).stdout
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def log(config: dict, message: str, *, to_file: bool = True) -> None:
+    line = "{:%Y-%m-%d %H:%M:%S} {}".format(datetime.datetime.now(), message)
+    print(message, flush=True)  # to the systemd journal
+    path = config.get("LOG")
+    if not to_file or not path:
+        return
+    try:
+        try:
+            with open(path, encoding="utf-8") as f:
+                lines = f.read().splitlines()[-(LOG_KEEP - 1):]
+        except FileNotFoundError:
+            lines = []
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("\n".join(lines + [line]) + "\n")
+    except OSError:
+        pass
+
+
+def mark_armed() -> None:
+    """Leave ARMED_FLAG for printer-plug-off-halt: the plug will cut power."""
+    try:
+        with open(ARMED_FLAG, "w", encoding="utf-8") as f:
+            f.write("{}\n".format(int(time.time())))
+    except OSError:
+        pass
+
+
+def arm(config: dict, check: bool) -> None:
+    delay = config["DELAY_S"]
+    if check:
+        def say(m):
+            log(config, "now: " + m, to_file=False)
+    else:
+        def say(m):
+            log(config, m)
+    why = ""
+    for attempt in range(TRIES):
+        try:
+            ok, why = decide(rpc(config, "Switch.GetStatus"), config["MIN_W"], config["MAX_W"])
+            if not ok:
+                say("leaving the plug alone: " + why)
+                return
+            if check:
+                say("at power-off the plug timer would be set to {:g} s: {}".format(delay, why))
+                return
+            rpc(config, "Switch.Set", on="true", toggle_after="{:g}".format(delay))
+            if rpc(config, "Switch.GetStatus").get("timer_duration"):
+                say("power goes off in {:g} s: {}".format(delay, why))
+                mark_armed()
+                return
+            why = "the timer did not start"
+        except (OSError, ValueError) as exc:
+            why = "the plug does not answer ({})".format(exc)
+        if attempt + 1 < TRIES:
+            time.sleep(0.5)
+    say("timer not set: " + why)
+
+
+def main(argv: list) -> int:
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    check = "--check" in argv
+    path = CONFIG
+    if "--config" in argv and argv.index("--config") + 1 < len(argv):
+        path = argv[argv.index("--config") + 1]
+    config = dict(DEFAULTS)
+    try:
+        config = load_config(path)
+        if not config["PLUG_URL"]:
+            log(config, "PLUG_URL is not set in {}: leaving the plug alone".format(path))
+            return 0
+        if not check:
+            kind = shutdown_kind(run("systemctl", "list-jobs", "--no-legend", "--no-pager"))
+            if kind not in ("poweroff", "halt"):
+                log(config, "the system is not powering off ({}): leaving the plug "
+                            "alone".format(kind or "service stopped by hand"))
+                return 0
+            if POWER_LOSS_MARK in run("journalctl", "-b", "-q", "--no-pager", "-o", "cat",
+                                      "-t", "power_monitor", "--since", "-5min"):
+                log(config, "power is already lost (power_monitor): leaving the plug alone")
+                return 0
+        arm(config, check)
+    except Exception as exc:  # the shutdown must never fail because of this service
+        log(config, "error: {!r}".format(exc))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

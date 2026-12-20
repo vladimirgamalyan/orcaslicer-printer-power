@@ -1,0 +1,20 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# https://github.com/vladimirgamalyan/orcaslicer-printer-power
+#
+# printer-plug-off-halt: systemd-shutdown runs this right before the final power-off, after
+# the file systems are unmounted or remounted read-only. If printer-plug-off has set the
+# plug's timer (it leaves /run/printer-plug-off.armed), the system halts here instead of
+# powering the board off: the shutdown is just as clean, but the board stays powered until
+# the plug cuts power. A powered-off board draws next to nothing, so on printers with a
+# power-loss supercapacitor (Elegoo Neptune 4) the capacitor stays charged for minutes after
+# the cut, and the board does not boot when power returns until it has drained. A halted
+# board keeps drawing and drains it, as a running one does when the printer is switched off
+# by hand.
+#
+# Without the flag (no plug, the plug left alone, reboot) nothing changes. If the halt fails,
+# systemd powers off as usual. Installed by install.sh into /usr/lib/systemd/system-shutdown/.
+
+[ "$1" = poweroff ] || exit 0
+[ -e /run/printer-plug-off.armed ] || exit 0
+exec /bin/systemctl halt --force --force
