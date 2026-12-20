@@ -195,6 +195,41 @@ def test_view_shutting_down():
         ("Система выключается…", True, None, None)
 
 
+def test_view_cooling_with_cold_nozzle_is_shutting_down():
+    # Сопло уже холоднее порога: макрос выключит систему на следующем шаге, отменять нечего.
+    v = view(PLUG_ON, ready(power_off="cooling", nozzle=31.0, auto_off=True))
+    assert (v["text"], v["pulse"], v["action"], v["auto_off"]) == \
+        ("Система выключается…", True, None, None)
+    # Выключение после печати ждёт её конца: это ещё остывание, его можно отменить.
+    v = view(PLUG_ON, ready(power_off="cooling", nozzle=31.0, print_state="printing"))
+    assert (v["text"][:10], v["action"]) == ("Остывает п", "cancel")
+
+
+TRANSIENT = [  # что отвечает принтер, пока его система выключается
+    DOWN,
+    pp.PrinterStatus(reachable=True, klippy_state="disconnected"),
+    pp.PrinterStatus(reachable=True, klippy_state="shutdown", message="Klipper shutdown"),
+    pp.PrinterStatus(reachable=True, klippy_state="startup"),
+]
+
+
+def test_view_shutting_down_hides_transient_states():
+    for printer in TRANSIENT:
+        v = view(PLUG_ON, printer, shutting_down=True)
+        assert (v["kind"], v["text"], v["pulse"]) == ("wait", "Система выключается…", True)
+        assert (v["action"], v["button"], v["note"], v["power"]) == (None, "", "", "14 Вт")
+        # Без признака выключения это ошибки с кнопкой «Выключить».
+        assert view(PLUG_ON, printer)["action"] == "off_now"
+
+
+def test_view_shutting_down_yields_to_plug_and_printer():
+    timer = pp.PlugStatus(reachable=True, on=True, power=13.0, off_at=NOW + 25)
+    assert view(timer, DOWN, shutting_down=True)["text"] == "Питание отключится через"
+    assert view(PLUG_OFF, DOWN, shutting_down=True)["text"] == "Принтер выключен"
+    # Принтер снова готов (выключение отменили или оно не прошло) - верим ему.
+    assert view(PLUG_ON, READY, shutting_down=True)["text"] == "Готов к печати"
+
+
 def test_view_plug_timer_counts_down():
     plug = pp.PlugStatus(reachable=True, on=True, power=8.0, off_at=NOW + 42)
     for printer in (DOWN, ready(power_off="shutdown")):
@@ -323,6 +358,7 @@ class Fake:
         self.cancel_error = ""
         self.console = []  # /server/gcode_store
         self.requests = 0  # сколько запросов пришло всего
+        self.moonraker_down = False  # Moonraker уже остановлен, розетка ещё отвечает
 
 
 @pytest.fixture
@@ -345,7 +381,9 @@ def fake():
             data.requests += 1
             url = urlsplit(self.path)
             query = {k: v[0] for k, v in parse_qs(url.query).items()}
-            if url.path == "/rpc/Switch.GetStatus":
+            if data.moonraker_down and not url.path.startswith("/rpc/"):
+                self._reply(503, {"error": "stopped"})
+            elif url.path == "/rpc/Switch.GetStatus":
                 self._reply(200, data.plug)
             elif url.path == "/rpc/Switch.Set":
                 data.plug_calls.append(query)
@@ -569,12 +607,81 @@ def test_worker_turn_on_counts_from_switch(fake):
 
 
 def test_worker_safe_off_and_cancel(fake):
+    fake.status["extruder"]["temperature"] = 120.0  # горячее: остывание с кнопкой «Отменить»
     _, posted = run_worker(settings_for(fake), lambda w: w.action("safe_off"))
     assert fake.scripts == ["POWER_OFF_SAFE"]
     assert posted[-1]["action"] == "cancel"
     _, posted = run_worker(settings_for(fake), lambda w: w.action("cancel"))
     assert fake.scripts == ["POWER_OFF_SAFE", "POWER_OFF_CANCEL"]
     assert posted[-1]["action"] == "safe_off"
+
+
+def worker_for(fake, **extra):
+    """Worker без потока: опрос вызывается напрямую."""
+    posted = []
+    return pp.Worker(settings_for(fake, **extra), posted.append), posted
+
+
+def test_worker_shutdown_sequence(fake):
+    """Остывание -> выключение системы -> Klipper и Moonraker остановлены -> таймер розетки ->
+    питание снято: панель всё время пишет, что принтер выключается, без кнопки."""
+    worker, _ = worker_for(fake)
+    texts = []
+
+    def step():
+        v = worker._read()
+        texts.append(v["text"])
+        assert v["action"] is None and v["pulse"], v
+
+    fake.status["gcode_macro _POWER_OFF"]["state"] = "cooling"  # сопло 24,6: уже холодное
+    step()
+    fake.status["gcode_macro _POWER_OFF"]["state"] = "shutdown"
+    step()
+    fake.server_info = {"klippy_connected": False, "klippy_state": "disconnected"}
+    step()
+    fake.moonraker_down = True
+    step()
+    fake.plug.update(timer_started_at=time.time(), timer_duration=30.0)
+    step()
+    assert texts == ["Система выключается…"] * 4 + ["Питание отключится через"]
+    fake.plug = {"id": 0, "output": False, "apower": 0.0}  # таймер сработал
+    assert worker._read()["text"] == "Принтер выключен"
+    # После выключения - обычная загрузка, а не «выключается».
+    fake.plug["output"] = True
+    assert worker._read()["text"] == "Загружается…"
+
+
+def test_worker_shutting_down_ends_after_wait(fake, monkeypatch):
+    """Принтер выключил систему, а таймер так и не появился (нет службы на принтере или
+    розетку она не тронула): через SHUTDOWN_WAIT_S - настоящее состояние и кнопка."""
+    worker, _ = worker_for(fake)
+    fake.status["gcode_macro _POWER_OFF"]["state"] = "shutdown"
+    worker._read()
+    worker._on_since -= 3600  # розетка включена давно: это не загрузка
+    fake.moonraker_down = True
+    assert worker._read()["text"] == "Система выключается…"
+    monkeypatch.setattr(pp, "SHUTDOWN_WAIT_S", 0)
+    v = worker._read()
+    assert (v["text"], v["action"]) == ("Нет связи с принтером", "off_now")
+
+
+def test_worker_cancelled_power_off_is_not_shutting_down(fake):
+    worker, _ = worker_for(fake)
+    fake.status["extruder"]["temperature"] = 120.0
+    fake.status["gcode_macro _POWER_OFF"]["state"] = "cooling"
+    assert worker._read()["action"] == "cancel"
+    fake.status["gcode_macro _POWER_OFF"]["state"] = ""  # отменили
+    assert worker._read()["text"] == "Готов к печати"
+    fake.server_info = {"klippy_connected": True, "klippy_state": "error"}
+    assert worker._read()["text"].startswith("Ошибка Klipper")
+
+
+def test_worker_off_now_then_shutting_down(fake):
+    fake.server_info = {"klippy_connected": True, "klippy_state": "shutdown"}
+    worker, posted = run_worker(settings_for(fake), lambda w: w.action("off_now"),
+                                until=lambda v: v["text"] == "Система выключается…")
+    assert fake.shutdowns == 1
+    assert (posted[-1]["action"], worker._wait) == (None, pp.FAST_POLL_S)
 
 
 def test_worker_auto_off(fake):
@@ -591,6 +698,7 @@ def test_worker_off_now_with_moonraker_shuts_system_down(fake):
 
 
 def test_worker_cancel_off(fake):
+    fake.status["extruder"]["temperature"] = 210.0
     fake.status["print_stats"]["state"] = "printing"
     _, posted = run_worker(settings_for(fake), lambda w: w.action("cancel_off"))
     assert fake.scripts == ["CANCEL_PRINT", "POWER_OFF_SAFE"]
@@ -599,6 +707,7 @@ def test_worker_cancel_off(fake):
 
 
 def test_worker_cancel_off_powers_off_after_cancel_error(fake):
+    fake.status["extruder"]["temperature"] = 210.0
     fake.status["print_stats"]["state"] = "paused"
     fake.cancel_error = "Extrude below minimum temp"
     _, posted = run_worker(settings_for(fake), lambda w: w.action("cancel_off"))

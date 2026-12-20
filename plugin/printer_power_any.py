@@ -5,7 +5,7 @@
 # [tool.orcaslicer.plugin]
 # name = "Printer Power"
 # description = "A strip under the 3D view to switch a Klipper printer on and off: turns on its Shelly Gen2+ smart plug, powers the printer off safely (the nozzle cools down, the system shuts down, then the plug cuts power), can power it off after the print, and shows whether it is booting, ready or printing. Requires a Shelly Gen2+ plug (RPC API, no password), Klipper with Moonraker on the LAN, and the plugin's power-off macros and service installed on the printer."
-# version = "0.6.0"
+# version = "0.6.1"
 # ///
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Vladimir Gamalyan
@@ -96,6 +96,9 @@ GCODE_TIMEOUT_S = 15.0  # во время печати команда ждёт �
 CANCEL_TIMEOUT_S = 60.0  # CANCEL_PRINT ждёт, пока доедут движения печати и голова уедет вверх
 SETTLE_S = 1.0  # пауза после команды, чтобы следующий опрос увидел её результат
 FAST_POLL_S = 2.0  # опрос, пока принтер грузится, остывает, выключается или идёт команда
+# Столько секунд после того, как принтер в последний раз был виден остывающим или выключающим
+# систему, его молчание и «Klipper не готов» значат, что система выключается, а не ошибку.
+SHUTDOWN_WAIT_S = 60.0
 MESSAGE_MAX = 120  # длина сообщения Klipper на панели
 SWITCH_ID = 0  # выход реле Shelly
 
@@ -691,6 +694,7 @@ def panel_view(
     on_since: float | None = None,
     since_exact: bool = False,
     boot_timeout_s: float = DEFAULTS["boot_timeout_s"],
+    shutting_down: bool = False,
 ) -> dict:
     """Сообщение для страницы панели.
 
@@ -707,6 +711,8 @@ def panel_view(
 
     on_since - когда Worker увидел розетку включённой (для тайм-аута загрузки); since_exact -
     это момент включения, а не первого опроса, и его можно показывать счётчиком.
+    shutting_down - принтер только что остывал или выключал систему (Worker, SHUTDOWN_WAIT_S):
+    его молчание - это выключение, а не ошибка.
 
     setup - plug_url не задан: панель просит его указать. waiting - узлы, на доступ к которым
     OrcaSlicer ещё не дал разрешения: панель ждёт ответа и предлагает «Повторить».
@@ -768,6 +774,13 @@ def panel_view(
         view.update(kind="wait", pulse=True, text=t("power_off_in"), until=plug.off_at)
         return finish()
 
+    # Система выключается: Klipper и Moonraker останавливаются раньше, чем служба на принтере
+    # ставит таймер розетки, и их «не готов» или молчание - не ошибка. Кнопки нет: принтер
+    # и так выключается.
+    if shutting_down and not (printer_up and printer.klippy_state == "ready"):
+        view.update(kind="wait", pulse=True, text=t("shutting_down"))
+        return finish()
+
     if printer is None:  # принтер не опрашивается (moonraker_url пуст)
         if plug_on:
             view.update(kind="ready", text=t("printer_on"))
@@ -781,13 +794,19 @@ def panel_view(
 
     if printer_up and printer.klippy_state == "ready":
         view["auto_off"] = printer.auto_off
-        limit = f"{printer.max_temp:g}" if printer.max_temp is not None else "50"
-        if printer.power_off == "cooling":
+        max_temp = printer.max_temp if printer.max_temp is not None else 50.0
+        limit = f"{max_temp:g}"
+        # Сопло уже холоднее порога: остывать нечему, макрос выключит систему на следующем
+        # шаге (через 1-10 с). Во время печати (выключение после неё) - ещё ждём печать.
+        cooled = (printer.power_off == "cooling" and printer.nozzle is not None
+                  and printer.nozzle < max_temp
+                  and printer.print_state not in ("printing", "paused"))
+        if printer.power_off == "shutdown" or cooled:
+            view.update(kind="wait", pulse=True, text=t("shutting_down"), auto_off=None)
+        elif printer.power_off == "cooling":
             temp = f"{printer.nozzle:.0f}" if printer.nozzle is not None else "?"
             view.update(kind="wait", pulse=True, text=t("cooling", temp=temp, limit=limit))
             act("cancel")
-        elif printer.power_off == "shutdown":
-            view.update(kind="wait", pulse=True, text=t("shutting_down"), auto_off=None)
         elif printer.print_state in ("printing", "paused"):
             percent = ("" if printer.progress is None
                        else t("percent", value=f"{printer.progress * 100:.0f}"))
@@ -851,6 +870,9 @@ class Worker:
         self._on_since: float | None = None
         self._since_exact = False
         self._note: str | None = None  # ошибка последней команды, показывается один раз
+        # Когда принтер в последний раз был виден остывающим или выключающим систему (или
+        # плагин сам выключил систему): см. SHUTDOWN_WAIT_S.
+        self._power_off_seen: float | None = None
         self._waiting: list[str] = []  # узлы без разрешения OrcaSlicer: ждём «Повторить»
 
     def start(self) -> None:
@@ -939,6 +961,7 @@ class Worker:
         if name == "on":
             if self._command(lambda: self.plug.set(True)):
                 self._on_since, self._since_exact, self._last_on = time.time(), True, True
+                self._power_off_seen = None
         elif name == "safe_off":
             self._command(lambda: self._printer().gcode("POWER_OFF_SAFE"))
         elif name == "cancel_off":
@@ -968,6 +991,7 @@ class Worker:
                     self.printer.machine_shutdown()
                 except ServiceError:
                     pass  # Moonraker может не успеть ответить: он уже выключается
+                self._power_off_seen = time.time()
                 return
         self._command(lambda: self.plug.set(False))
 
@@ -990,10 +1014,17 @@ class Worker:
         # Принтер опрашивается всегда, даже когда розетка выключена или не отвечает:
         # панель верит самому принтеру.
         printer = read_printer(self.printer) if self.printer is not None else None
+        if plug.reachable and not plug.on:
+            self._power_off_seen = None  # питание снято: выключение закончилось
+        elif printer is not None and printer.reachable and printer.klippy_state == "ready":
+            self._power_off_seen = now if printer.power_off in ("cooling", "shutdown") else None
+        shutting_down = (self._power_off_seen is not None
+                         and now - self._power_off_seen < SHUTDOWN_WAIT_S)
         note, self._note = self._note, None
         return panel_view(plug, printer, note=note, now=now, on_since=self._on_since,
                           since_exact=self._since_exact,
-                          boot_timeout_s=self.settings.boot_timeout_s)
+                          boot_timeout_s=self.settings.boot_timeout_s,
+                          shutting_down=shutting_down)
 
 
 # ---------------------------------------------------------------------------
