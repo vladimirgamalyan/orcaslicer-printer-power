@@ -7,7 +7,7 @@ An [OrcaSlicer](https://github.com/OrcaSlicer/OrcaSlicer) plugin that puts a sma
 - **Turn off** powers the printer off safely: heaters off, the nozzle cools below 50 °C with the part fan, the printer's system shuts down, and then the plug cuts power;
 - **Power off after print**: a checkbox that makes the printer do all that by itself when the print ends, with no computer needed.
 
-Install it from Orca Cloud Plugin Hub (subscribe, then activate it in OrcaSlicer), or download `plugin/printer_power_any.py` and add it in OrcaSlicer under **File → Plugins**.
+Install it from [Orca Cloud Plugin Hub](https://cloud.orcaslicer.com/app/plugins/plugin-hub/1f3f6cfb-86c4-48e5-b371-ce4f67948d24) (subscribe, then activate it in OrcaSlicer), or download `plugin/printer_power_any.py` and add it in OrcaSlicer under **File → Plugins**.
 
 ## Requirements
 
