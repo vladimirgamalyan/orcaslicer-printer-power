@@ -5,7 +5,7 @@
 # [tool.orcaslicer.plugin]
 # name = "Printer Power"
 # description = "A strip under the 3D view to switch a Klipper printer on and off: turns on its Shelly Gen2+ smart plug, powers the printer off safely (the nozzle cools down, the system shuts down, then the plug cuts power), can power it off after the print, and shows whether it is booting, ready or printing. Requires a Shelly Gen2+ plug (RPC API, no password), Klipper with Moonraker on the LAN, and the plugin's power-off macros and service installed on the printer."
-# version = "0.6.1"
+# version = "0.6.2"
 # ///
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Vladimir Gamalyan
@@ -99,6 +99,9 @@ FAST_POLL_S = 2.0  # опрос, пока принтер грузится, ос�
 # Столько секунд после того, как принтер в последний раз был виден остывающим или выключающим
 # систему, его молчание и «Klipper не готов» значат, что система выключается, а не ошибку.
 SHUTDOWN_WAIT_S = 60.0
+# Таймер розетки короче этого показывается отсчётом вместо состояния принтера: питание вот-вот
+# пропадёт. Более долгий (свой Auto OFF у розетки) - припиской со временем отключения.
+PLUG_TIMER_SHOW_S = 300.0
 MESSAGE_MAX = 120  # длина сообщения Klipper на панели
 SWITCH_ID = 0  # выход реле Shelly
 
@@ -150,6 +153,11 @@ MESSAGES = {
         "paused": "Paused{percent}",
         "cooling": "Cooling down before power-off · nozzle {temp}\u00a0→\u00a0{limit}\u00a0°C",
         "shutting_down": "Shutting down…",
+        "shutdown_failed": "The system did not shut down",
+        "shutdown_failed_hint": "check that Moonraker may shut the system down; RESTART in "
+                                "the console resets the power-off",
+        "no_status": "No data from the printer",
+        "plug_timer": "the plug switches off at {time}",
         "power_off_in": "Power off in",
         "auto_off": "Power off after print",
         "no_printer": "No connection to the printer",
@@ -158,10 +166,10 @@ MESSAGES = {
         "confirm_safe_off": "Turn the printer off?\n\n"
                             "The nozzle cools below {limit} °C, then the printer shuts its "
                             "system down. {after}",
-        "confirm_cancel_off": "The printer is printing. Cancel the print and turn the printer "
+        "confirm_cancel_off": "A print is in progress. Cancel it and turn the printer "
                               "off?\n\nThe nozzle cools below {limit} °C, then the printer "
                               "shuts its system down. {after}",
-        "confirm_off_printing": "The printer is printing. Abort the print and turn it off?\n\n"
+        "confirm_off_printing": "A print is in progress. Abort it and turn the printer off?\n\n"
                                 "The system shuts down now, the nozzle may still be hot. {after}",
         "confirm_off_no_cooling": "The printer cannot cool the nozzle by itself now. Shut its "
                                   "system down now?\n\n{after}",
@@ -219,6 +227,11 @@ MESSAGES = {
         "paused": "Пауза{percent}",
         "cooling": "Остывает перед выключением · сопло {temp}\u00a0→\u00a0{limit}\u00a0°C",
         "shutting_down": "Система выключается…",
+        "shutdown_failed": "Система не выключилась",
+        "shutdown_failed_hint": "проверьте, может ли Moonraker выключать систему; RESTART в "
+                                "консоли сбрасывает выключение",
+        "no_status": "Нет данных от принтера",
+        "plug_timer": "розетка выключится в {time}",
         "power_off_in": "Питание отключится через",
         "auto_off": "Выключить после печати",
         "no_printer": "Нет связи с принтером",
@@ -227,10 +240,10 @@ MESSAGES = {
         "confirm_safe_off": "Выключить принтер?\n\n"
                             "Сопло остынет ниже {limit} °C, затем принтер выключит систему. "
                             "{after}",
-        "confirm_cancel_off": "Принтер печатает. Отменить печать и выключить его?\n\n"
+        "confirm_cancel_off": "Идёт печать. Отменить её и выключить принтер?\n\n"
                               "Сопло остынет ниже {limit} °C, затем принтер выключит систему. "
                               "{after}",
-        "confirm_off_printing": "Принтер печатает. Прервать печать и выключить его?\n\n"
+        "confirm_off_printing": "Идёт печать. Прервать её и выключить принтер?\n\n"
                                 "Система выключится сразу, сопло может остаться горячим. "
                                 "{after}",
         "confirm_off_no_cooling": "Остудить сопло принтер сейчас не сможет. Выключить его "
@@ -637,8 +650,8 @@ def read_printer(client: PrinterClient) -> PrinterStatus:
     if state == "ready":
         try:
             status = client.print_status()
-        except PrinterError:
-            return PrinterStatus(reachable=True, klippy_state=state)
+        except PrinterError as exc:  # Klipper готов, но что он делает - неизвестно
+            return PrinterStatus(reachable=True, klippy_state=state, error=str(exc))
         print_state = (status.get("print_stats") or {}).get("state")
         progress = None
         for source in ("display_status", "virtual_sdcard"):  # M73 из OrcaSlicer точнее
@@ -695,6 +708,7 @@ def panel_view(
     since_exact: bool = False,
     boot_timeout_s: float = DEFAULTS["boot_timeout_s"],
     shutting_down: bool = False,
+    shutdown_stuck: bool = False,
 ) -> dict:
     """Сообщение для страницы панели.
 
@@ -712,7 +726,8 @@ def panel_view(
     on_since - когда Worker увидел розетку включённой (для тайм-аута загрузки); since_exact -
     это момент включения, а не первого опроса, и его можно показывать счётчиком.
     shutting_down - принтер только что остывал или выключал систему (Worker, SHUTDOWN_WAIT_S):
-    его молчание - это выключение, а не ошибка.
+    его молчание - это выключение, а не ошибка. shutdown_stuck - макрос дольше SHUTDOWN_WAIT_S
+    в состоянии shutdown, а Klipper всё ещё работает: система не выключилась.
 
     setup - plug_url не задан: панель просит его указать. waiting - узлы, на доступ к которым
     OrcaSlicer ещё не дал разрешения: панель ждёт ответа и предлагает «Повторить».
@@ -769,15 +784,24 @@ def panel_view(
         act("on")
         return finish()
 
-    # Таймер розетки уже идёт: питание вот-вот пропадёт, отменять нечего.
+    # Klipper готов и его состояние известно - главное то, что он делает.
+    printer_ready = printer_up and printer.klippy_state == "ready" and not printer.error
+    printer_down = (not printer_up or shutting_down
+                    or (printer_ready and printer.power_off == "shutdown"))
+
+    # Таймер розетки идёт. Если принтер выключается или молчит, или до отключения меньше
+    # PLUG_TIMER_SHOW_S, - отсчёт: питание вот-вот пропадёт, отменять нечего. Долгий таймер
+    # (свой Auto OFF у розетки) не заслоняет печать: время отключения - припиской.
     if plug_on and plug.off_at is not None:
-        view.update(kind="wait", pulse=True, text=t("power_off_in"), until=plug.off_at)
-        return finish()
+        if printer_down or plug.off_at - now <= PLUG_TIMER_SHOW_S:
+            view.update(kind="wait", pulse=True, text=t("power_off_in"), until=plug.off_at)
+            return finish()
+        notes.append(t("plug_timer", time=time.strftime("%H:%M", time.localtime(plug.off_at))))
 
     # Система выключается: Klipper и Moonraker останавливаются раньше, чем служба на принтере
     # ставит таймер розетки, и их «не готов» или молчание - не ошибка. Кнопки нет: принтер
     # и так выключается.
-    if shutting_down and not (printer_up and printer.klippy_state == "ready"):
+    if shutting_down and not printer_ready:
         view.update(kind="wait", pulse=True, text=t("shutting_down"))
         return finish()
 
@@ -792,7 +816,12 @@ def panel_view(
     booting = on_since is None or now - on_since < boot_timeout_s
     since = on_since if since_exact else None
 
-    if printer_up and printer.klippy_state == "ready":
+    if printer_up and printer.klippy_state == "ready" and printer.error:
+        # Klipper готов, но запрос состояния не прошёл: печатает ли он - неизвестно, и
+        # кнопка могла бы выключить его посреди печати. Следующий опрос - через 2 с.
+        view.update(kind="wait", text=t("no_status"))
+        notes.append(printer.error)
+    elif printer_up and printer.klippy_state == "ready":
         view["auto_off"] = printer.auto_off
         max_temp = printer.max_temp if printer.max_temp is not None else 50.0
         limit = f"{max_temp:g}"
@@ -801,7 +830,11 @@ def panel_view(
         cooled = (printer.power_off == "cooling" and printer.nozzle is not None
                   and printer.nozzle < max_temp
                   and printer.print_state not in ("printing", "paused"))
-        if printer.power_off == "shutdown" or cooled:
+        if printer.power_off == "shutdown" and shutdown_stuck:
+            # Moonraker не выключил систему (например, нет прав): так бы и висело.
+            view.update(kind="error", text=t("shutdown_failed"), auto_off=None)
+            notes.append(t("shutdown_failed_hint"))
+        elif printer.power_off == "shutdown" or cooled:
             view.update(kind="wait", pulse=True, text=t("shutting_down"), auto_off=None)
         elif printer.power_off == "cooling":
             temp = f"{printer.nozzle:.0f}" if printer.nozzle is not None else "?"
@@ -829,7 +862,9 @@ def panel_view(
         view.update(kind="error", text=text)
         off_now("confirm_off_no_cooling")
     elif printer_up:  # startup, disconnected: Moonraker уже есть, Klipper ещё нет
-        if booting:
+        # startup - Klipper запускается (после включения, RESTART, FIRMWARE_RESTART, правки
+        # конфига): это не ошибка, сколько бы ни работал принтер.
+        if booting or printer.klippy_state == "startup":
             view.update(kind="wait", pulse=True, text=t("klipper_starting"), since=since)
         else:
             view.update(kind="error", text=t("klipper_not_ready", state=printer.klippy_state))
@@ -873,6 +908,8 @@ class Worker:
         # Когда принтер в последний раз был виден остывающим или выключающим систему (или
         # плагин сам выключил систему): см. SHUTDOWN_WAIT_S.
         self._power_off_seen: float | None = None
+        self._shutdown_since: float | None = None  # с какого опроса макрос в shutdown
+        self._last_shown: tuple | None = None  # что было на панели в прошлый раз
         self._waiting: list[str] = []  # узлы без разрешения OrcaSlicer: ждём «Повторить»
 
     def start(self) -> None:
@@ -912,7 +949,12 @@ class Worker:
                 view = self._read()
             except Exception as exc:  # поток не должен умирать: ошибку видно на панели
                 view = panel_view(note=t("plugin_error", error=exc))
-            self._wait = FAST_POLL_S if view.get("pulse") else self.settings.poll_seconds
+            # Пока что-то идёт (мигает) - часто; после смены состояния - тоже: промежуточное
+            # состояние (перезапуск Klipper, выключение) не висит до следующего обычного опроса.
+            shown = (view.get("kind"), view.get("text"), view.get("action"))
+            changed, self._last_shown = shown != self._last_shown, shown
+            self._wait = (FAST_POLL_S if view.get("pulse") or changed
+                          else self.settings.poll_seconds)
             view["interval"] = self._wait  # по нему страница замечает, что обновления пропали
             self.post(view)
 
@@ -956,8 +998,13 @@ class Worker:
             return
         if not self._network_ok():
             return
-        busy = {"on": "turning_on", "cancel": "cancelling"}.get(name, "turning_off")
-        self.post(panel_view(busy=t(busy)))
+        busy = panel_view(busy=t({"on": "turning_on", "cancel": "cancelling"}.get(name,
+                                                                                "turning_off")))
+        # Новых состояний не будет, пока идёт команда: страница не должна считать панель
+        # зависшей раньше, чем команда могла бы закончиться (отмена печати - до минуты).
+        limit = GCODE_TIMEOUT_S + (CANCEL_TIMEOUT_S if name == "cancel_off" else 0)
+        busy["interval"] = (limit + 10) / 3  # страница ждёт 3 интервала
+        self.post(busy)
         if name == "on":
             if self._command(lambda: self.plug.set(True)):
                 self._on_since, self._since_exact, self._last_on = time.time(), True, True
@@ -1016,15 +1063,24 @@ class Worker:
         printer = read_printer(self.printer) if self.printer is not None else None
         if plug.reachable and not plug.on:
             self._power_off_seen = None  # питание снято: выключение закончилось
-        elif printer is not None and printer.reachable and printer.klippy_state == "ready":
+        elif printer is not None and printer.reachable and printer.klippy_state == "ready" \
+                and not printer.error:
             self._power_off_seen = now if printer.power_off in ("cooling", "shutdown") else None
+        if printer is not None and printer.reachable and printer.klippy_state == "ready" \
+                and not printer.error:
+            if printer.power_off != "shutdown":
+                self._shutdown_since = None
+            elif self._shutdown_since is None:
+                self._shutdown_since = now
         shutting_down = (self._power_off_seen is not None
                          and now - self._power_off_seen < SHUTDOWN_WAIT_S)
+        shutdown_stuck = (self._shutdown_since is not None
+                          and now - self._shutdown_since >= SHUTDOWN_WAIT_S)
         note, self._note = self._note, None
         return panel_view(plug, printer, note=note, now=now, on_since=self._on_since,
                           since_exact=self._since_exact,
                           boot_timeout_s=self.settings.boot_timeout_s,
-                          shutting_down=shutting_down)
+                          shutting_down=shutting_down, shutdown_stuck=shutdown_stuck)
 
 
 # ---------------------------------------------------------------------------
@@ -1118,8 +1174,10 @@ PAGE = """
       .map(function (n) { return String(n).padStart(2, "0"); }).join(":");
   }
 
-  function minutes(s) {
-    return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0");
+  function minutes(s) {  // 0:42, 12:05, 1:02:03
+    var mm = String(Math.floor(s / 60) % 60), ss = String(s % 60).padStart(2, "0");
+    return s >= 3600 ? Math.floor(s / 3600) + ":" + mm.padStart(2, "0") + ":" + ss
+                     : Math.floor(s / 60) + ":" + ss;
   }
 
   // Когда пришло последнее состояние. Если следующих нет дольше трёх интервалов опроса
