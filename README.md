@@ -62,9 +62,11 @@ Every power-off asks for confirmation first (unless `confirm_off` is `false`).
 | `confirm_off` | `true` | ask before powering off |
 | `dock` | `bottom` | where the panel opens: `bottom`, `left`, `right`, `float` |
 | `panel_height` | 64 | panel height in pixels (at least 140 at the side or floating) |
-| `language` | `auto` | `auto` (follows OrcaSlicer), `en`, `ru` |
+| `language` | `auto` | `auto` (follows OrcaSlicer) or a language: `en`, `ru`, `de`, `es`, `fr`, `pt_BR`, `zh_CN`, `zh_TW` |
 
 If you close the panel, **Run** in the Plugins window opens it again.
+
+The panel is in English, Russian, German, Spanish, French, Portuguese (Brazil) and Chinese (Simplified and Traditional), following the language of OrcaSlicer; other languages get English. The translations were not written by native speakers: corrections are welcome in [Issues](https://github.com/vladimirgamalyan/orcaslicer-printer-power/issues).
 
 ### 2. The printer kit
 

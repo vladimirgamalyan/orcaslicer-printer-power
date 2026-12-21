@@ -1,6 +1,6 @@
 [project]
 name = "orcaslicer-printer-power"
-version = "0.6.2"
+version = "0.7.0"
 description = "OrcaSlicer plugin: power panel for a Klipper printer on a Shelly plug, with safe power-off and power-off after print"
 license = "MIT"
 requires-python = ">=3.12"

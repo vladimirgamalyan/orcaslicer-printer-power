@@ -41,7 +41,9 @@ def test_settings_defaults():
     assert s.language == "auto"
 
 
-@pytest.mark.parametrize("raw, expected", [("EN", "en"), ("ru", "ru"), ("de", "auto"),
+@pytest.mark.parametrize("raw, expected", [("EN", "en"), ("ru", "ru"), ("de", "de"),
+                                           ("zh-tw", "zh_TW"), ("zh", "zh_CN"), ("pt", "pt_BR"),
+                                           ("AUTO", "auto"), ("ja", "auto"), ("", "auto"),
                                            (5, "auto")])
 def test_settings_language(raw, expected):
     assert pp.load_settings(json.dumps({"language": raw})).language == expected
@@ -941,22 +943,36 @@ def test_worker_asks_for_each_host(fake, denied):
 # Локализация
 
 
-def test_translations_complete():
-    en, ru = pp.MESSAGES["en"], pp.MESSAGES["ru"]
-    assert set(en) == set(ru)
+def test_languages():
+    assert pp.LANGUAGES == ("en", "ru", "de", "es", "fr", "pt_BR", "zh_CN", "zh_TW")
+
+
+@pytest.mark.parametrize("language", pp.LANGUAGES[1:])
+def test_translations_complete(language):
+    en, other = pp.MESSAGES["en"], pp.MESSAGES[language]
+    assert set(en) == set(other)
     for key in en:
-        assert pp.placeholders(en[key]) == pp.placeholders(ru[key]), key
+        assert pp.placeholders(en[key]) == pp.placeholders(other[key]), key
+        assert other[key].count("\n\n") == en[key].count("\n\n"), key
+    # Строка, совпавшая с английской, - скорее всего, забытый перевод.
+    same = {key for key in en if other[key] == en[key]}
+    assert same <= {"watts", "decimal", "percent"}, same
 
 
 @pytest.mark.parametrize("code, expected", [("ru_RU", "ru"), ("ru", "ru"), ("RU-ru", "ru"),
-                                            ("en_US", "en"), ("de_DE", "en"), ("zh_CN", "en"),
+                                            ("en_US", "en"), ("de_DE", "de"), ("de_AT", "de"),
+                                            ("es_MX", "es"), ("fr_CA", "fr"), ("pt_BR", "pt_BR"),
+                                            ("pt_PT", "pt_BR"), ("zh_CN", "zh_CN"),
+                                            ("zh", "zh_CN"), ("zh_SG", "zh_CN"),
+                                            ("zh_TW", "zh_TW"), ("zh-HK", "zh_TW"),
+                                            ("zh_Hant_TW", "zh_TW"), ("ja_JP", "en"),
                                             ("", "en"), (None, "en")])
 def test_pick_language(code, expected):
     assert pp.pick_language(code) == expected
 
 
 def test_set_language_unknown_falls_back_to_english():
-    pp.set_language("de")
+    pp.set_language("ja")
     assert pp.current_language() == "en"
 
 
@@ -985,6 +1001,43 @@ def test_english_texts():
     assert pp.panel_view(waiting=["http://192.0.2.10"])["button"] == "Retry"
 
 
+@pytest.mark.parametrize("language, power, ready_text, button, printing", [
+    ("de", "3,2 W", "Druckbereit", "Ausschalten", "Druckt · 63\u00a0%"),
+    ("es", "3,2 W", "Lista para imprimir", "Apagar", "Imprimiendo · 63\u00a0%"),
+    ("fr", "3,2 W", "Prête à imprimer", "Éteindre", "Impression · 63\u00a0%"),
+    ("pt_BR", "3,2 W", "Pronta para imprimir", "Desligar", "Imprimindo · 63%"),
+    ("zh_CN", "3.2 W", "可以打印", "关机", "正在打印 · 63%"),
+    ("zh_TW", "3.2 W", "可以列印", "關機", "正在列印 · 63%"),
+])
+def test_other_language_texts(language, power, ready_text, button, printing):
+    pp.set_language(language)
+    assert pp.format_power(3.25) == power
+    v = view(PLUG_ON, READY)
+    assert (v["text"], v["button"]) == (ready_text, button)
+    assert "50 °C" in v["confirm"]
+    assert view(PLUG_ON, ready(print_state="printing", progress=0.634))["text"] == printing
+
+
+@pytest.mark.parametrize("language", pp.LANGUAGES)
+def test_every_view_formats_in_every_language(language):
+    """Все состояния панели собираются на каждом языке: подстановки в переводах на месте."""
+    pp.set_language(language)
+    printers = [READY, DOWN, None, ready(print_state="printing", progress=0.5),
+                ready(print_state="paused"), ready(power_off="cooling", nozzle=120.0),
+                ready(power_off="shutdown"), ready(error="Moonraker 503"),
+                pp.PrinterStatus(reachable=True, klippy_state="error", message="MCU error"),
+                pp.PrinterStatus(reachable=True, klippy_state="startup")]
+    plugs = [PLUG_ON, PLUG_OFF, PLUG_DEAD, None,
+             pp.PlugStatus(reachable=True, on=True, power=14.0, off_at=NOW + 20)]
+    for plug in plugs:
+        for printer in printers:
+            v = view(plug, printer)
+            assert v["text"] and "{" not in v["text"] + (v.get("note") or ""), (plug, printer)
+            assert not v.get("action") or v["button"]
+    assert pp.panel_view(setup=True)["text"]
+    assert pp.panel_view(waiting=["http://192.0.2.10"])["button"]
+
+
 @pytest.mark.parametrize("exc, expected", [
     (TimeoutError("timed out"), "нет ответа"),
     (urllib.error.URLError(TimeoutError("timed out")), "нет ответа"),
@@ -1001,6 +1054,8 @@ def test_describe_reason(exc, expected):
 @pytest.mark.parametrize("language, connecting, auto_off", [
     ("ru", "Подключаюсь…", "Выключить после печати"),
     ("en", "Connecting…", "Power off after print"),
+    ("de", "Verbinde…", "Nach dem Druck ausschalten"),
+    ("zh_TW", "正在連線…", "列印完成後關機"),
 ])
 def test_page_html_has_strings(language, connecting, auto_off):
     pp.set_language(language)

@@ -5,7 +5,7 @@
 # [tool.orcaslicer.plugin]
 # name = "Printer Power"
 # description = "A strip under the 3D view to switch a Klipper printer on and off: turns on its Shelly Gen2+ smart plug, powers the printer off safely (the nozzle cools down, the system shuts down, then the plug cuts power), can power it off after the print, and shows whether it is booting, ready or printing. Requires a Shelly Gen2+ plug (RPC API, no password), Klipper with Moonraker on the LAN, and the plugin's power-off macros and service installed on the printer."
-# version = "0.6.2"
+# version = "0.7.0"
 # ///
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Vladimir Gamalyan
@@ -55,9 +55,11 @@ gcode_macro _POWER_OFF.state и max_temp); текст ошибок Klipper по�
 ответа нет, панель ждёт и предлагает кнопку «Повторить»: сама она узел не дёргает, иначе
 OrcaSlicer показал бы вопрос снова.
 
-Тексты панели - на русском или английском, по языку интерфейса OrcaSlicer
+Тексты панели - на английском, русском, немецком, испанском, французском, португальском
+(бразильском) и китайском (упрощённом и традиционном), по языку интерфейса OrcaSlicer
 (orca.host.app_info()["language"]); для остальных языков - английский. Настройка language
-("auto", "ru", "en") позволяет выбрать язык вручную. Все строки - в словаре MESSAGES.
+("auto" или код языка: en, ru, de, es, fr, pt_BR, zh_CN, zh_TW) позволяет выбрать язык
+вручную. Все строки - в словаре MESSAGES.
 
 Если панель закрыли, её снова открывает кнопка Run в окне Plugins.
 
@@ -113,7 +115,7 @@ DEFAULTS = {
     "confirm_off": True,
     "dock": "bottom",  # left, right, bottom, float
     "panel_height": 64,  # внизу; сбоку и в отдельном окне - не меньше SIDE_PANEL_HEIGHT
-    "language": "auto",  # auto - как в OrcaSlicer; или ru, en
+    "language": "auto",  # auto - как в OrcaSlicer; или en, ru, de, es, fr, pt_BR, zh_CN, zh_TW
 }
 DOCK_POSITIONS = ("left", "right", "bottom", "float")
 SIDE_PANEL_HEIGHT = 140  # в узкой панели состояние, подробности и кнопка идут строками
@@ -148,6 +150,7 @@ MESSAGES = {
         "klipper_starting": "Klipper is starting…",
         "klipper_not_ready": "Klipper is not ready ({state})",
         "klipper_error": "Klipper error",
+        "klipper_error_message": "Klipper error: {message}",
         "ready": "Ready to print",
         "printing": "Printing{percent}",
         "paused": "Paused{percent}",
@@ -222,6 +225,7 @@ MESSAGES = {
         "klipper_starting": "Klipper запускается…",
         "klipper_not_ready": "Klipper не готов ({state})",
         "klipper_error": "Ошибка Klipper",
+        "klipper_error_message": "Ошибка Klipper: {message}",
         "ready": "Готов к печати",
         "printing": "Печатает{percent}",
         "paused": "Пауза{percent}",
@@ -274,15 +278,476 @@ MESSAGES = {
         "decimal": ",",
         "percent": " · {value} %",
     },
+    "de": {
+        "panel_title": "Druckerstrom",
+        "panel_opened": "Das Panel „Druckerstrom“ ist geöffnet.",
+        "connecting": "Verbinde…",
+        "printer_off": "Drucker ist aus",
+        "printer_on": "Drucker ist an",
+        "turn_on": "Einschalten",
+        "turn_off": "Ausschalten",
+        "cancel": "Abbrechen",
+        "retry": "Wiederholen",
+        "setup_needed": "Adresse der Steckdose angeben (plug_url)",
+        "setup_hint": "Plugins → Printer Power → Config, als JSON: {example}. moonraker_url ist "
+                      "optional. Danach Run drücken oder OrcaSlicer neu starten.",
+        "permission_needed": "Warte auf Netzwerkzugriff: {hosts}",
+        "permission_hint": "Beantworten Sie die Rechteabfrage von OrcaSlicer mit „Ja“ (oder "
+                           "erlauben Sie den Zugriff unter Plugins → Permissions) und drücken "
+                           "Sie dann „Wiederholen“.",
+        "turning_on": "Schalte ein…",
+        "turning_off": "Schalte aus…",
+        "cancelling": "Breche ab…",
+        "booting": "Fährt hoch…",
+        "klipper_starting": "Klipper startet…",
+        "klipper_not_ready": "Klipper ist nicht bereit ({state})",
+        "klipper_error": "Klipper-Fehler",
+        "klipper_error_message": "Klipper-Fehler: {message}",
+        "ready": "Druckbereit",
+        "printing": "Druckt{percent}",
+        "paused": "Pausiert{percent}",
+        "cooling": "Kühlt vor dem Ausschalten ab · Düse {temp}\u00a0→\u00a0{limit}\u00a0°C",
+        "shutting_down": "System fährt herunter…",
+        "shutdown_failed": "Das System ist nicht heruntergefahren",
+        "shutdown_failed_hint": "prüfen Sie, ob Moonraker das System herunterfahren darf; "
+                                "RESTART in der Konsole setzt das Ausschalten zurück",
+        "no_status": "Keine Daten vom Drucker",
+        "plug_timer": "die Steckdose schaltet um {time} ab",
+        "power_off_in": "Strom aus in",
+        "auto_off": "Nach dem Druck ausschalten",
+        "no_printer": "Keine Verbindung zum Drucker",
+        "no_data": "Keine Daten",
+        "plug_off_printer_answers": "die Steckdose ist aus, aber der Drucker antwortet",
+        "confirm_safe_off": "Drucker ausschalten?\n\n"
+                            "Die Düse kühlt unter {limit} °C ab, dann fährt der Drucker sein "
+                            "System herunter. {after}",
+        "confirm_cancel_off": "Ein Druck läuft. Ihn abbrechen und den Drucker ausschalten?\n\n"
+                              "Die Düse kühlt unter {limit} °C ab, dann fährt der Drucker sein "
+                              "System herunter. {after}",
+        "confirm_off_printing": "Ein Druck läuft. Ihn sofort abbrechen und den Drucker "
+                                "ausschalten?\n\nDas System fährt sofort herunter, die Düse "
+                                "kann noch heiß sein. {after}",
+        "confirm_off_no_cooling": "Der Drucker kann die Düse jetzt nicht selbst abkühlen. Sein "
+                                  "System sofort herunterfahren?\n\n{after}",
+        "after_plug": "Danach schaltet die Steckdose den Strom ab.",
+        "after_no_plug": "Die Steckdose antwortet nicht oder ist aus, daher bleibt der Strom an: "
+                         "schalten Sie ihn von Hand ab.",
+        "confirm_off_unreachable": "Der Drucker antwortet nicht. Strom sofort abschalten?",
+        "confirm_off_plain": "Strom des Druckers abschalten?",
+        "stale": "keine Aktualisierung seit {time}",
+        "updated": "Aktualisiert um {time}",
+        "plugin_error": "Plugin-Fehler: {error}",
+        "command_failed": "Befehl fehlgeschlagen: {error}",
+        "plug_http": "die Steckdose antwortete mit {code}",
+        "plug_unreachable": "die Steckdose antwortet nicht: {reason}",
+        "plug_not_json": "die Steckdose hat kein JSON gesendet",
+        "plug_bad_answer": "unerwartete Antwort der Steckdose",
+        "printer_http": "Moonraker antwortete mit {code}",
+        "printer_unreachable": "der Drucker antwortet nicht: {reason}",
+        "printer_not_json": "Moonraker hat kein JSON gesendet",
+        "printer_bad_answer": "unerwartete Antwort von Moonraker",
+        "reason_timeout": "Zeitüberschreitung",
+        "reason_refused": "Verbindung abgelehnt",
+        "reason_unreachable": "Host nicht erreichbar",
+        "reason_dns": "Name nicht aufgelöst",
+        "reason_permission": "OrcaSlicer hat den Netzwerkzugriff nicht erlaubt",
+        "watts": "W",
+        "decimal": ",",
+        "percent": " · {value}\u00a0%",
+    },
+    "es": {
+        "panel_title": "Alimentación de la impresora",
+        "panel_opened": "El panel «Alimentación de la impresora» está abierto.",
+        "connecting": "Conectando…",
+        "printer_off": "Impresora apagada",
+        "printer_on": "Impresora encendida",
+        "turn_on": "Encender",
+        "turn_off": "Apagar",
+        "cancel": "Cancelar",
+        "retry": "Reintentar",
+        "setup_needed": "Indique la dirección del enchufe (plug_url)",
+        "setup_hint": "Plugins → Printer Power → Config, en JSON: {example}. moonraker_url es "
+                      "opcional. Después pulse Run o reinicie OrcaSlicer.",
+        "permission_needed": "Esperando permiso de acceso a la red: {hosts}",
+        "permission_hint": "Responda «Sí» a la pregunta de permisos de OrcaSlicer (o permita el "
+                           "acceso en Plugins → Permissions) y luego pulse «Reintentar».",
+        "turning_on": "Encendiendo…",
+        "turning_off": "Apagando…",
+        "cancelling": "Cancelando…",
+        "booting": "Arrancando…",
+        "klipper_starting": "Klipper se está iniciando…",
+        "klipper_not_ready": "Klipper no está listo ({state})",
+        "klipper_error": "Error de Klipper",
+        "klipper_error_message": "Error de Klipper: {message}",
+        "ready": "Lista para imprimir",
+        "printing": "Imprimiendo{percent}",
+        "paused": "En pausa{percent}",
+        "cooling": "Enfriando antes de apagar · boquilla {temp}\u00a0→\u00a0{limit}\u00a0°C",
+        "shutting_down": "Apagando el sistema…",
+        "shutdown_failed": "El sistema no se apagó",
+        "shutdown_failed_hint": "compruebe que Moonraker puede apagar el sistema; RESTART en la "
+                                "consola anula el apagado",
+        "no_status": "Sin datos de la impresora",
+        "plug_timer": "el enchufe se apaga a las {time}",
+        "power_off_in": "Corte de corriente en",
+        "auto_off": "Apagar tras imprimir",
+        "no_printer": "Sin conexión con la impresora",
+        "no_data": "Sin datos",
+        "plug_off_printer_answers": "el enchufe está apagado, pero la impresora responde",
+        "confirm_safe_off": "¿Apagar la impresora?\n\n"
+                            "La boquilla se enfría por debajo de {limit} °C y luego la impresora "
+                            "apaga su sistema. {after}",
+        "confirm_cancel_off": "Hay una impresión en curso. ¿Cancelarla y apagar la impresora?\n\n"
+                              "La boquilla se enfría por debajo de {limit} °C y luego la "
+                              "impresora apaga su sistema. {after}",
+        "confirm_off_printing": "Hay una impresión en curso. ¿Interrumpirla y apagar la "
+                                "impresora?\n\nEl sistema se apaga de inmediato; la boquilla "
+                                "puede seguir caliente. {after}",
+        "confirm_off_no_cooling": "Ahora la impresora no puede enfriar la boquilla por sí misma. "
+                                  "¿Apagar su sistema de inmediato?\n\n{after}",
+        "after_plug": "Después, el enchufe corta la corriente.",
+        "after_no_plug": "El enchufe no responde o está apagado, así que la corriente sigue: "
+                         "córtela a mano.",
+        "confirm_off_unreachable": "La impresora no responde. ¿Cortar la corriente ahora?",
+        "confirm_off_plain": "¿Cortar la corriente de la impresora?",
+        "stale": "sin actualizaciones desde las {time}",
+        "updated": "Actualizado a las {time}",
+        "plugin_error": "Error del plugin: {error}",
+        "command_failed": "el comando falló: {error}",
+        "plug_http": "el enchufe respondió {code}",
+        "plug_unreachable": "el enchufe no responde: {reason}",
+        "plug_not_json": "el enchufe envió algo que no es JSON",
+        "plug_bad_answer": "respuesta inesperada del enchufe",
+        "printer_http": "Moonraker respondió {code}",
+        "printer_unreachable": "la impresora no responde: {reason}",
+        "printer_not_json": "Moonraker envió algo que no es JSON",
+        "printer_bad_answer": "respuesta inesperada de Moonraker",
+        "reason_timeout": "tiempo de espera agotado",
+        "reason_refused": "conexión rechazada",
+        "reason_unreachable": "host inalcanzable",
+        "reason_dns": "nombre no resuelto",
+        "reason_permission": "OrcaSlicer no permitió el acceso a la red",
+        "watts": "W",
+        "decimal": ",",
+        "percent": " · {value}\u00a0%",
+    },
+    "fr": {
+        "panel_title": "Alimentation de l’imprimante",
+        "panel_opened": "Le panneau «\u00a0Alimentation de l’imprimante\u00a0» est ouvert.",
+        "connecting": "Connexion…",
+        "printer_off": "Imprimante éteinte",
+        "printer_on": "Imprimante allumée",
+        "turn_on": "Allumer",
+        "turn_off": "Éteindre",
+        "cancel": "Annuler",
+        "retry": "Réessayer",
+        "setup_needed": "Indiquez l’adresse de la prise (plug_url)",
+        "setup_hint": "Plugins → Printer Power → Config, en JSON\u00a0: {example}. moonraker_url "
+                      "est facultatif. Cliquez ensuite sur Run ou redémarrez OrcaSlicer.",
+        "permission_needed": "En attente de l’accès au réseau\u00a0: {hosts}",
+        "permission_hint": "Répondez «\u00a0Oui\u00a0» à la demande d’autorisation d’OrcaSlicer "
+                           "(ou autorisez l’accès dans Plugins → Permissions), puis cliquez sur "
+                           "«\u00a0Réessayer\u00a0».",
+        "turning_on": "Allumage…",
+        "turning_off": "Extinction…",
+        "cancelling": "Annulation…",
+        "booting": "Démarrage…",
+        "klipper_starting": "Klipper démarre…",
+        "klipper_not_ready": "Klipper n’est pas prêt ({state})",
+        "klipper_error": "Erreur Klipper",
+        "klipper_error_message": "Erreur Klipper\u00a0: {message}",
+        "ready": "Prête à imprimer",
+        "printing": "Impression{percent}",
+        "paused": "En pause{percent}",
+        "cooling": "Refroidissement avant l’extinction · buse {temp}\u00a0→\u00a0{limit}\u00a0°C",
+        "shutting_down": "Arrêt du système…",
+        "shutdown_failed": "Le système ne s’est pas arrêté",
+        "shutdown_failed_hint": "vérifiez que Moonraker a le droit d’arrêter le système\u00a0; "
+                                "RESTART dans la console annule l’extinction",
+        "no_status": "Aucune donnée de l’imprimante",
+        "plug_timer": "la prise se coupe à {time}",
+        "power_off_in": "Coupure du courant dans",
+        "auto_off": "Éteindre après impression",
+        "no_printer": "Pas de connexion à l’imprimante",
+        "no_data": "Aucune donnée",
+        "plug_off_printer_answers": "la prise est éteinte, mais l’imprimante répond",
+        "confirm_safe_off": "Éteindre l’imprimante\u00a0?\n\n"
+                            "La buse refroidit sous {limit} °C, puis l’imprimante arrête son "
+                            "système. {after}",
+        "confirm_cancel_off": "Une impression est en cours. L’annuler et éteindre "
+                              "l’imprimante\u00a0?\n\nLa buse refroidit sous {limit} °C, puis "
+                              "l’imprimante arrête son système. {after}",
+        "confirm_off_printing": "Une impression est en cours. L’interrompre et éteindre "
+                                "l’imprimante\u00a0?\n\nLe système s’arrête tout de suite, la "
+                                "buse peut encore être chaude. {after}",
+        "confirm_off_no_cooling": "L’imprimante ne peut pas refroidir la buse elle-même pour le "
+                                  "moment. Arrêter son système tout de suite\u00a0?\n\n{after}",
+        "after_plug": "Ensuite, la prise coupe le courant.",
+        "after_no_plug": "La prise ne répond pas ou est éteinte, le courant reste donc "
+                         "branché\u00a0: coupez-le à la main.",
+        "confirm_off_unreachable": "L’imprimante ne répond pas. Couper le courant tout de "
+                                   "suite\u00a0?",
+        "confirm_off_plain": "Couper l’alimentation de l’imprimante\u00a0?",
+        "stale": "pas de mise à jour depuis {time}",
+        "updated": "Mis à jour à {time}",
+        "plugin_error": "Erreur du plugin\u00a0: {error}",
+        "command_failed": "la commande a échoué\u00a0: {error}",
+        "plug_http": "la prise a répondu {code}",
+        "plug_unreachable": "la prise ne répond pas\u00a0: {reason}",
+        "plug_not_json": "la prise a envoyé autre chose que du JSON",
+        "plug_bad_answer": "réponse inattendue de la prise",
+        "printer_http": "Moonraker a répondu {code}",
+        "printer_unreachable": "l’imprimante ne répond pas\u00a0: {reason}",
+        "printer_not_json": "Moonraker a envoyé autre chose que du JSON",
+        "printer_bad_answer": "réponse inattendue de Moonraker",
+        "reason_timeout": "délai dépassé",
+        "reason_refused": "connexion refusée",
+        "reason_unreachable": "hôte injoignable",
+        "reason_dns": "nom introuvable",
+        "reason_permission": "OrcaSlicer n’a pas autorisé l’accès au réseau",
+        "watts": "W",
+        "decimal": ",",
+        "percent": " · {value}\u00a0%",
+    },
+    "pt_BR": {
+        "panel_title": "Energia da impressora",
+        "panel_opened": "O painel “Energia da impressora” está aberto.",
+        "connecting": "Conectando…",
+        "printer_off": "Impressora desligada",
+        "printer_on": "Impressora ligada",
+        "turn_on": "Ligar",
+        "turn_off": "Desligar",
+        "cancel": "Cancelar",
+        "retry": "Tentar de novo",
+        "setup_needed": "Informe o endereço da tomada (plug_url)",
+        "setup_hint": "Plugins → Printer Power → Config, em JSON: {example}. moonraker_url é "
+                      "opcional. Depois clique em Run ou reinicie o OrcaSlicer.",
+        "permission_needed": "Aguardando permissão de acesso à rede: {hosts}",
+        "permission_hint": "Responda “Sim” à pergunta de permissão do OrcaSlicer (ou permita o "
+                           "acesso em Plugins → Permissions) e depois clique em “Tentar de novo”.",
+        "turning_on": "Ligando…",
+        "turning_off": "Desligando…",
+        "cancelling": "Cancelando…",
+        "booting": "Inicializando…",
+        "klipper_starting": "Klipper está iniciando…",
+        "klipper_not_ready": "Klipper não está pronto ({state})",
+        "klipper_error": "Erro do Klipper",
+        "klipper_error_message": "Erro do Klipper: {message}",
+        "ready": "Pronta para imprimir",
+        "printing": "Imprimindo{percent}",
+        "paused": "Pausada{percent}",
+        "cooling": "Resfriando antes de desligar · bico {temp}\u00a0→\u00a0{limit}\u00a0°C",
+        "shutting_down": "Desligando o sistema…",
+        "shutdown_failed": "O sistema não desligou",
+        "shutdown_failed_hint": "verifique se o Moonraker pode desligar o sistema; RESTART no "
+                                "console cancela o desligamento",
+        "no_status": "Sem dados da impressora",
+        "plug_timer": "a tomada desliga às {time}",
+        "power_off_in": "Corte de energia em",
+        "auto_off": "Desligar após imprimir",
+        "no_printer": "Sem conexão com a impressora",
+        "no_data": "Sem dados",
+        "plug_off_printer_answers": "a tomada está desligada, mas a impressora responde",
+        "confirm_safe_off": "Desligar a impressora?\n\n"
+                            "O bico esfria abaixo de {limit} °C e então a impressora desliga o "
+                            "sistema. {after}",
+        "confirm_cancel_off": "Há uma impressão em andamento. Cancelá-la e desligar a "
+                              "impressora?\n\nO bico esfria abaixo de {limit} °C e então a "
+                              "impressora desliga o sistema. {after}",
+        "confirm_off_printing": "Há uma impressão em andamento. Interrompê-la e desligar a "
+                                "impressora?\n\nO sistema desliga na hora; o bico pode continuar "
+                                "quente. {after}",
+        "confirm_off_no_cooling": "A impressora não consegue resfriar o bico sozinha agora. "
+                                  "Desligar o sistema dela na hora?\n\n{after}",
+        "after_plug": "Depois, a tomada corta a energia.",
+        "after_no_plug": "A tomada não responde ou está desligada, então a energia continua: "
+                         "desligue-a manualmente.",
+        "confirm_off_unreachable": "A impressora não responde. Cortar a energia agora?",
+        "confirm_off_plain": "Desligar a energia da impressora?",
+        "stale": "sem atualizações desde {time}",
+        "updated": "Atualizado às {time}",
+        "plugin_error": "Erro do plugin: {error}",
+        "command_failed": "o comando falhou: {error}",
+        "plug_http": "a tomada respondeu {code}",
+        "plug_unreachable": "a tomada não responde: {reason}",
+        "plug_not_json": "a tomada enviou algo que não é JSON",
+        "plug_bad_answer": "resposta inesperada da tomada",
+        "printer_http": "o Moonraker respondeu {code}",
+        "printer_unreachable": "a impressora não responde: {reason}",
+        "printer_not_json": "o Moonraker enviou algo que não é JSON",
+        "printer_bad_answer": "resposta inesperada do Moonraker",
+        "reason_timeout": "tempo esgotado",
+        "reason_refused": "conexão recusada",
+        "reason_unreachable": "host inacessível",
+        "reason_dns": "nome não resolvido",
+        "reason_permission": "o OrcaSlicer não permitiu o acesso à rede",
+        "watts": "W",
+        "decimal": ",",
+        "percent": " · {value}%",
+    },
+    "zh_CN": {
+        "panel_title": "打印机电源",
+        "panel_opened": "“打印机电源”面板已打开。",
+        "connecting": "正在连接…",
+        "printer_off": "打印机已关闭",
+        "printer_on": "打印机已开启",
+        "turn_on": "开机",
+        "turn_off": "关机",
+        "cancel": "取消",
+        "retry": "重试",
+        "setup_needed": "请设置插座地址（plug_url）",
+        "setup_hint": "Plugins → Printer Power → Config，以 JSON 格式填写：{example}。"
+                      "moonraker_url 可不填。然后点击 Run 或重启 OrcaSlicer。",
+        "permission_needed": "正在等待网络访问权限：{hosts}",
+        "permission_hint": "在 OrcaSlicer 的权限询问中选择“是”（或在 Plugins → Permissions "
+                           "中允许访问），然后点击“重试”。",
+        "turning_on": "正在开机…",
+        "turning_off": "正在关机…",
+        "cancelling": "正在取消…",
+        "booting": "正在启动…",
+        "klipper_starting": "Klipper 正在启动…",
+        "klipper_not_ready": "Klipper 未就绪（{state}）",
+        "klipper_error": "Klipper 错误",
+        "klipper_error_message": "Klipper 错误：{message}",
+        "ready": "可以打印",
+        "printing": "正在打印{percent}",
+        "paused": "已暂停{percent}",
+        "cooling": "关机前冷却 · 喷嘴 {temp}\u00a0→\u00a0{limit}\u00a0°C",
+        "shutting_down": "系统正在关闭…",
+        "shutdown_failed": "系统未能关闭",
+        "shutdown_failed_hint": "请检查 Moonraker 是否有权关闭系统；在控制台执行 RESTART 可取消关机",
+        "no_status": "没有来自打印机的数据",
+        "plug_timer": "插座将于 {time} 断电",
+        "power_off_in": "断电倒计时",
+        "auto_off": "打印完成后关机",
+        "no_printer": "无法连接打印机",
+        "no_data": "无数据",
+        "plug_off_printer_answers": "插座已关闭，但打印机仍有响应",
+        "confirm_safe_off": "关闭打印机？\n\n喷嘴冷却到 {limit} °C 以下后，打印机会关闭系统。"
+                            "{after}",
+        "confirm_cancel_off": "正在打印。要取消打印并关闭打印机吗？\n\n"
+                              "喷嘴冷却到 {limit} °C 以下后，打印机会关闭系统。{after}",
+        "confirm_off_printing": "正在打印。要中止打印并关闭打印机吗？\n\n"
+                                "系统会立即关闭，喷嘴可能仍然很烫。{after}",
+        "confirm_off_no_cooling": "打印机现在无法自行冷却喷嘴。要立即关闭系统吗？\n\n{after}",
+        "after_plug": "之后插座会切断电源。",
+        "after_no_plug": "插座没有响应或已关闭，电源不会被切断：请手动关闭。",
+        "confirm_off_unreachable": "打印机没有响应。要立即切断电源吗？",
+        "confirm_off_plain": "切断打印机电源？",
+        "stale": "自 {time} 起没有更新",
+        "updated": "更新于 {time}",
+        "plugin_error": "插件错误：{error}",
+        "command_failed": "命令失败：{error}",
+        "plug_http": "插座返回 {code}",
+        "plug_unreachable": "插座没有响应：{reason}",
+        "plug_not_json": "插座返回的不是 JSON",
+        "plug_bad_answer": "无法识别插座的回复",
+        "printer_http": "Moonraker 返回 {code}",
+        "printer_unreachable": "打印机没有响应：{reason}",
+        "printer_not_json": "Moonraker 返回的不是 JSON",
+        "printer_bad_answer": "无法识别 Moonraker 的回复",
+        "reason_timeout": "超时",
+        "reason_refused": "连接被拒绝",
+        "reason_unreachable": "主机不可达",
+        "reason_dns": "无法解析主机名",
+        "reason_permission": "OrcaSlicer 未允许访问网络",
+        "watts": "W",
+        "decimal": ".",
+        "percent": " · {value}%",
+    },
+    "zh_TW": {
+        "panel_title": "印表機電源",
+        "panel_opened": "「印表機電源」面板已開啟。",
+        "connecting": "正在連線…",
+        "printer_off": "印表機已關閉",
+        "printer_on": "印表機已開啟",
+        "turn_on": "開機",
+        "turn_off": "關機",
+        "cancel": "取消",
+        "retry": "重試",
+        "setup_needed": "請設定插座位址（plug_url）",
+        "setup_hint": "Plugins → Printer Power → Config，以 JSON 格式填寫：{example}。"
+                      "moonraker_url 可不填。然後按下 Run 或重新啟動 OrcaSlicer。",
+        "permission_needed": "正在等待網路存取權限：{hosts}",
+        "permission_hint": "在 OrcaSlicer 的權限詢問中選擇「是」（或在 Plugins → Permissions "
+                           "中允許存取），然後按下「重試」。",
+        "turning_on": "正在開機…",
+        "turning_off": "正在關機…",
+        "cancelling": "正在取消…",
+        "booting": "正在啟動…",
+        "klipper_starting": "Klipper 正在啟動…",
+        "klipper_not_ready": "Klipper 尚未就緒（{state}）",
+        "klipper_error": "Klipper 錯誤",
+        "klipper_error_message": "Klipper 錯誤：{message}",
+        "ready": "可以列印",
+        "printing": "正在列印{percent}",
+        "paused": "已暫停{percent}",
+        "cooling": "關機前冷卻 · 噴嘴 {temp}\u00a0→\u00a0{limit}\u00a0°C",
+        "shutting_down": "系統正在關閉…",
+        "shutdown_failed": "系統未能關閉",
+        "shutdown_failed_hint": "請檢查 Moonraker 是否有權關閉系統；在主控台執行 RESTART 可取消關機",
+        "no_status": "沒有來自印表機的資料",
+        "plug_timer": "插座將於 {time} 斷電",
+        "power_off_in": "斷電倒數",
+        "auto_off": "列印完成後關機",
+        "no_printer": "無法連線到印表機",
+        "no_data": "無資料",
+        "plug_off_printer_answers": "插座已關閉，但印表機仍有回應",
+        "confirm_safe_off": "關閉印表機？\n\n噴嘴冷卻到 {limit} °C 以下後，印表機會關閉系統。"
+                            "{after}",
+        "confirm_cancel_off": "正在列印。要取消列印並關閉印表機嗎？\n\n"
+                              "噴嘴冷卻到 {limit} °C 以下後，印表機會關閉系統。{after}",
+        "confirm_off_printing": "正在列印。要中止列印並關閉印表機嗎？\n\n"
+                                "系統會立即關閉，噴嘴可能仍然很燙。{after}",
+        "confirm_off_no_cooling": "印表機現在無法自行冷卻噴嘴。要立即關閉系統嗎？\n\n{after}",
+        "after_plug": "之後插座會切斷電源。",
+        "after_no_plug": "插座沒有回應或已關閉，電源不會被切斷：請手動關閉。",
+        "confirm_off_unreachable": "印表機沒有回應。要立即切斷電源嗎？",
+        "confirm_off_plain": "切斷印表機電源？",
+        "stale": "自 {time} 起沒有更新",
+        "updated": "更新於 {time}",
+        "plugin_error": "外掛程式錯誤：{error}",
+        "command_failed": "指令失敗：{error}",
+        "plug_http": "插座回傳 {code}",
+        "plug_unreachable": "插座沒有回應：{reason}",
+        "plug_not_json": "插座回傳的不是 JSON",
+        "plug_bad_answer": "無法辨識插座的回應",
+        "printer_http": "Moonraker 回傳 {code}",
+        "printer_unreachable": "印表機沒有回應：{reason}",
+        "printer_not_json": "Moonraker 回傳的不是 JSON",
+        "printer_bad_answer": "無法辨識 Moonraker 的回應",
+        "reason_timeout": "逾時",
+        "reason_refused": "連線被拒",
+        "reason_unreachable": "無法連到主機",
+        "reason_dns": "無法解析主機名稱",
+        "reason_permission": "OrcaSlicer 未允許存取網路",
+        "watts": "W",
+        "decimal": ".",
+        "percent": " · {value}%",
+    },
 }
 LANGUAGES = tuple(MESSAGES)
 _language = "en"
+# Китайский без региона - упрощённый; традиционный - для Тайваня, Гонконга, Макао и «Hant».
+TRADITIONAL_CHINESE = ("tw", "hk", "mo", "hant")
+
+
+def language_key(code: str | None) -> str | None:
+    """Ключ MESSAGES по коду языка ("ru_RU" -> "ru", "zh-TW" -> "zh_TW", "pt" -> "pt_BR").
+
+    Регион различается только у китайского; у остальных языков перевод один на все регионы.
+    Без перевода - None.
+    """
+    lower = (code or "").strip().lower().replace("-", "_")
+    base, _, region = lower.partition("_")
+    if base == "zh":
+        return "zh_TW" if region.split("_")[0] in TRADITIONAL_CHINESE else "zh_CN"
+    return next((key for key in MESSAGES if key.lower().split("_")[0] == base), None)
 
 
 def pick_language(code: str | None) -> str:
     """Язык плагина по коду языка OrcaSlicer ("ru_RU" -> "ru"); без перевода - "en"."""
-    base = (code or "").strip().lower().replace("-", "_").split("_")[0]
-    return base if base in MESSAGES else "en"
+    return language_key(code) or "en"
 
 
 def set_language(language: str) -> None:
@@ -347,7 +812,8 @@ def load_settings(config_json: str | None) -> Settings:
         return float(value)
 
     dock = text("dock")
-    language = text("language").lower()
+    language = text("language")
+    language = "auto" if language.lower() == "auto" else language_key(language) or "auto"
     return Settings(
         plug_url=normalize_url(text("plug_url")),
         moonraker_url=normalize_url(text("moonraker_url")),
@@ -356,7 +822,7 @@ def load_settings(config_json: str | None) -> Settings:
         confirm_off=bool(merged["confirm_off"]),
         dock=dock if dock in DOCK_POSITIONS else DEFAULTS["dock"],
         panel_height=int(number("panel_height", 40)),
-        language=language if language in LANGUAGES else "auto",
+        language=language,
     )
 
 
@@ -858,7 +1324,8 @@ def panel_view(
             else:
                 off_now("confirm_off_no_cooling")
     elif printer_up and printer.klippy_state in ("error", "shutdown"):
-        text = t("klipper_error") + (f": {printer.message}" if printer.message else "")
+        text = (t("klipper_error_message", message=printer.message) if printer.message
+                else t("klipper_error"))
         view.update(kind="error", text=text)
         off_now("confirm_off_no_cooling")
     elif printer_up:  # startup, disconnected: Moonraker уже есть, Klipper ещё нет
